@@ -1,17 +1,21 @@
 // ==UserScript==
 // @name         MintGrab - Teachmint Bulk Downloader
 // @namespace    https://github.com/YOUR_USERNAME/mintgrab
-// @version      1.2.0
+// @version      1.2.1
 // @description  Persistent button to search, select, and bulk download PDFs and images from Teachmint
 // @match        https://www.teachmint.com/*
 // @match        https://app.teachmint.com/*
 // @downloadURL  https://raw.githubusercontent.com/YOUR_USERNAME/mintgrab/main/mintgrab.user.js
 // @updateURL    https://raw.githubusercontent.com/YOUR_USERNAME/mintgrab/main/mintgrab.user.js
 // @run-at       document-start
+// @noframes
 // @grant        none
 // ==/UserScript==
 
 (() => {
+  // Never run inside nested iframes (such as the PDF viewer)
+  if (window.top !== window.self) return;
+
   const BTN_ID = 'tm-bulk-download-btn';
   const STYLE_ID = 'tm-dl-custom-styles';
 
@@ -95,14 +99,11 @@
   }
 
   function resolveClassId() {
-    // Priority 1: Live intercepted class_id from Teachmint's active classroom API call
     if (capturedAuth.classId) return capturedAuth.classId;
 
-    // Priority 2: Explicit classroom ID in URL path/query
     const urlMatch = window.location.href.match(/(?:classroom|class_id|class)[=/](\d{6,15})/i);
     if (urlMatch) return urlMatch[1];
 
-    // Priority 3: Check storage specifically for class_id key
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length; i++) {
         const val = store.getItem(store.key(i)) || '';
@@ -763,7 +764,6 @@
         let data = await fetchClassMaterials(classId, userUuid);
         let fileEntries = extractFilesFromItems(data.obj || []);
 
-        // If auto-detected ID was stale/wrong, let user enter the right Classroom ID
         if (fileEntries.length === 0) {
           const manualId = prompt(
             `No files found for detected Class ID (${classId}).\n\nEnter the Classroom ID manually (or click Cancel):`,
