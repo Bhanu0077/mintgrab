@@ -1,12 +1,10 @@
 // ==UserScript==
 // @name         MintGrab - Teachmint Bulk Downloader
-// @namespace    https://github.com/Bhanu0077/mintgrab
+// @namespace    https://github.com/mintgrab
 // @version      1.1.0
 // @description  Persistent button to search, select, and bulk download PDFs and images from Teachmint
 // @match        https://www.teachmint.com/*
 // @match        https://app.teachmint.com/*
-// @downloadURL  https://raw.githubusercontent.com/Bhanu0077/mintgrab/main/mintgrab.user.js
-// @updateURL    https://raw.githubusercontent.com/Bhanu0077/mintgrab/main/mintgrab.user.js
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -719,6 +717,7 @@
     document.body.appendChild(btn);
   }
 
+  // Initial injection + MutationObserver to re-inject immediately if React wipes the DOM
   injectButton();
   const observer = new MutationObserver(() => {
     if (!document.getElementById(BTN_ID)) {
