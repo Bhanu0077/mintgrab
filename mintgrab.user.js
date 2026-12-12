@@ -1,17 +1,68 @@
 // ==UserScript==
 // @name         MintGrab - Teachmint Bulk Downloader
-// @namespace    https://github.com/mintgrab
-// @version      1.1.0
+// @namespace    https://github.com/YOUR_USERNAME/mintgrab
+// @version      1.2.0
 // @description  Persistent button to search, select, and bulk download PDFs and images from Teachmint
 // @match        https://www.teachmint.com/*
 // @match        https://app.teachmint.com/*
-// @run-at       document-idle
+// @downloadURL  https://raw.githubusercontent.com/YOUR_USERNAME/mintgrab/main/mintgrab.user.js
+// @updateURL    https://raw.githubusercontent.com/YOUR_USERNAME/mintgrab/main/mintgrab.user.js
+// @run-at       document-start
 // @grant        none
 // ==/UserScript==
 
 (() => {
   const BTN_ID = 'tm-bulk-download-btn';
   const STYLE_ID = 'tm-dl-custom-styles';
+
+  // Captured live from Teachmint's own API traffic
+  const capturedAuth = {
+    fetchUser: '',
+    classId: ''
+  };
+
+  // 1. Intercept fetch() to capture real fetch-user & class_id automatically
+  const origFetch = window.fetch;
+  window.fetch = async function (...args) {
+    try {
+      const [resource, config] = args;
+      const url = typeof resource === 'string' ? resource : (resource?.url || '');
+
+      if (url.includes('teachmint.com') && config?.headers) {
+        const h = config.headers;
+        const fu = typeof h.get === 'function'
+          ? (h.get('fetch-user') || h.get('Fetch-User'))
+          : (h['fetch-user'] || h['Fetch-User']);
+        if (fu) capturedAuth.fetchUser = fu;
+      }
+
+      if (url.includes('teachmint.com') && typeof config?.body === 'string') {
+        const m = config.body.match(/"class_id"\s*:\s*"?(\d+)"?/);
+        if (m) capturedAuth.classId = m[1];
+      }
+    } catch (_) {}
+    return origFetch.apply(this, args);
+  };
+
+  // 2. Intercept XMLHttpRequest as well (in case Teachmint uses Axios/XHR)
+  const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.setRequestHeader = function (header, value) {
+    if (header && header.toLowerCase() === 'fetch-user' && value) {
+      capturedAuth.fetchUser = value;
+    }
+    return origSetHeader.apply(this, arguments);
+  };
+
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (body) {
+    try {
+      if (typeof body === 'string') {
+        const m = body.match(/"class_id"\s*:\s*"?(\d+)"?/);
+        if (m) capturedAuth.classId = m[1];
+      }
+    } catch (_) {}
+    return origSend.apply(this, arguments);
+  };
 
   function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -43,27 +94,36 @@
     (document.head || document.documentElement).appendChild(styleTag);
   }
 
-  function detectClassId() {
-    const urlMatch = window.location.href.match(/(?:classroom|class|study-material)[^\d]*(\d{7,15})/i)
-      || window.location.pathname.match(/\/(\d{7,15})(?:\/|$)/);
+  function resolveClassId() {
+    // Priority 1: Live intercepted class_id from Teachmint's active classroom API call
+    if (capturedAuth.classId) return capturedAuth.classId;
+
+    // Priority 2: Explicit classroom ID in URL path/query
+    const urlMatch = window.location.href.match(/(?:classroom|class_id|class)[=/](\d{6,15})/i);
     if (urlMatch) return urlMatch[1];
 
+    // Priority 3: Check storage specifically for class_id key
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length; i++) {
         const val = store.getItem(store.key(i)) || '';
-        const m = val.match(/"class_id"\s*:\s*"?(\d{7,15})"?/);
+        const m = val.match(/"class_id"\s*:\s*"?(\d{6,15})"?/);
         if (m) return m[1];
       }
     }
     return null;
   }
 
-  function detectUserUuid() {
+  function resolveUserUuid() {
+    if (capturedAuth.fetchUser) return capturedAuth.fetchUser;
+
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length; i++) {
-        const val = store.getItem(store.key(i)) || '';
-        const m = val.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-        if (m) return m[0];
+        const key = store.key(i) || '';
+        const val = store.getItem(key) || '';
+        if (/user|auth|profile|uid/i.test(key) || /"user_id"|"uid"/i.test(val)) {
+          const m = val.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+          if (m) return m[0];
+        }
       }
     }
     return '';
@@ -196,7 +256,7 @@
   async function downloadWithRowProgress(entry, rowObj) {
     updateRowProgress(rowObj, 5, '0%');
 
-    const fileRes = await fetch(entry.url);
+    const fileRes = await origFetch(entry.url);
     if (!fileRes.ok) throw new Error(`HTTP ${fileRes.status}`);
 
     const contentType = fileRes.headers.get('Content-Type') || '';
@@ -243,7 +303,7 @@
     setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
   }
 
-  function showSelectionModal(fileEntries) {
+  function showSelectionModal(fileEntries, activeClassId) {
     document.getElementById('tm-dl-modal-overlay')?.remove();
 
     const overlay = document.createElement('div');
@@ -367,6 +427,7 @@
     selectAllLeft.append(selectAllCb, selectAllLabel);
 
     const matchCountLabel = document.createElement('span');
+    matchCountLabel.textContent = `Class ID: ${activeClassId}`;
     matchCountLabel.style.color = '#6b7280';
     matchCountLabel.style.fontSize = '12px';
 
@@ -569,7 +630,7 @@
       });
 
       emptyMsg.style.display = visibleCount === 0 ? 'block' : 'none';
-      matchCountLabel.textContent = query ? `Showing ${visibleCount} of ${rowItems.length}` : '';
+      matchCountLabel.textContent = query ? `Showing ${visibleCount} of ${rowItems.length}` : `Class ID: ${activeClassId}`;
       updateCount();
     };
 
@@ -635,6 +696,33 @@
     setTimeout(() => searchInput.focus(), 50);
   }
 
+  async function fetchClassMaterials(classId, userUuid) {
+    const apiUrl = ["https://app", "teachmint", "com/tfile/study/material/list"].join(".");
+    const headers = {
+      "accept": "application/json, text/plain, */*",
+      "content-type": "application/json"
+    };
+    if (userUuid) headers["fetch-user"] = userUuid;
+
+    const res = await origFetch(apiUrl, {
+      headers,
+      body: JSON.stringify({
+        filetypes: "StudyMaterial%2CFolder",
+        class_id: String(classId).trim(),
+        return_not_processed: true,
+        is_file_count_req: false,
+        fetch_signed_urls: false
+      }),
+      method: "POST",
+      mode: "cors",
+      credentials: "include"
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText}`);
+    return JSON.parse(rawText);
+  }
+
   function injectButton() {
     if (!document.body || document.getElementById(BTN_ID)) return;
     ensureStyles();
@@ -660,52 +748,42 @@
     });
 
     btn.addEventListener('click', async () => {
-      let classId = detectClassId();
+      let classId = resolveClassId();
       if (!classId) {
-        classId = prompt('Enter your Teachmint Classroom ID (from the classroom URL):');
+        classId = prompt('Enter your Teachmint Classroom ID:');
         if (!classId) return;
       }
 
+      const userUuid = resolveUserUuid();
       btn.disabled = true;
       btn.style.backgroundColor = '#6c757d';
       btn.textContent = 'Loading list...';
 
-      const apiUrl = ["https://app", "teachmint", "com/tfile/study/material/list"].join(".");
-      const headers = {
-        "accept": "application/json, text/plain, */*",
-        "content-type": "application/json"
-      };
-      const userUuid = detectUserUuid();
-      if (userUuid) headers["fetch-user"] = userUuid;
-
       try {
-        const res = await fetch(apiUrl, {
-          headers,
-          body: JSON.stringify({
-            filetypes: "StudyMaterial%2CFolder",
-            class_id: String(classId).trim(),
-            return_not_processed: true,
-            is_file_count_req: false,
-            fetch_signed_urls: false
-          }),
-          method: "POST",
-          mode: "cors",
-          credentials: "include"
-        });
+        let data = await fetchClassMaterials(classId, userUuid);
+        let fileEntries = extractFilesFromItems(data.obj || []);
 
-        const rawText = await res.text();
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText}`);
-
-        const data = JSON.parse(rawText);
-        const fileEntries = extractFilesFromItems(data.obj || []);
+        // If auto-detected ID was stale/wrong, let user enter the right Classroom ID
+        if (fileEntries.length === 0) {
+          const manualId = prompt(
+            `No files found for detected Class ID (${classId}).\n\nEnter the Classroom ID manually (or click Cancel):`,
+            classId
+          );
+          if (manualId && manualId.trim() !== String(classId)) {
+            classId = manualId.trim();
+            capturedAuth.classId = classId;
+            data = await fetchClassMaterials(classId, userUuid);
+            fileEntries = extractFilesFromItems(data.obj || []);
+          }
+        }
 
         if (fileEntries.length === 0) {
-          alert('No downloadable files found in this class.');
+          alert(`No downloadable files found in class ${classId}. Make sure you are inside the Study Material tab of your classroom first.`);
         } else {
-          showSelectionModal(fileEntries);
+          showSelectionModal(fileEntries, classId);
         }
       } catch (err) {
-        console.error('Error fetching material list:', err);
+        console.error('MintGrab error:', err);
         alert(`Failed to load files: ${err.message}`);
       } finally {
         btn.disabled = false;
@@ -717,7 +795,6 @@
     document.body.appendChild(btn);
   }
 
-  // Initial injection + MutationObserver to re-inject immediately if React wipes the DOM
   injectButton();
   const observer = new MutationObserver(() => {
     if (!document.getElementById(BTN_ID)) {
